@@ -237,8 +237,15 @@ def _run(cmd: list[str], timeout: int = 10) -> str:
     if not cmd or cmd[0] not in SAFE_COMMANDS:
         return ""
     try:
+        # 明确用 utf-8 解码：text=True 是按系统编码解的，
+        # CI 那种 C locale 环境会把命令输出里的中文解成 UnicodeDecodeError。
         out = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, check=False
+            cmd,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
         )
         return out.stdout or ""
     except (OSError, subprocess.SubprocessError):
@@ -979,31 +986,46 @@ def _inode_to_process(inodes: set[str]) -> dict[str, list[str]]:
     proc = Path("/proc")
     if not proc.is_dir():
         return mapping
-    for entry in proc.iterdir():
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return mapping
+    for entry in entries:
         if not entry.name.isdigit():
             continue
-        fd_dir = entry / "fd"
-        if not fd_dir.is_dir():
-            continue
         try:
-            exe = os.readlink(entry / "exe")
-        except OSError:
-            exe = "?"
-        try:
-            cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
-        except OSError:
-            cmdline = ""
-        for fd in fd_dir.iterdir():
+            fd_dir = entry / "fd"
+            if not fd_dir.is_dir():
+                continue
             try:
-                target = os.readlink(fd)
+                exe = os.readlink(entry / "exe")
+            except OSError:
+                exe = "?"
+            try:
+                cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+            except OSError:
+                cmdline = ""
+            # 非 root 用户读别人的 /proc/<pid>/fd 会直接 PermissionError。
+            # 「端口 → 哪个进程」只是锦上添花，读不到就跳过这个进程，
+            # 绝不能让它把整个脚本带崩——脚本对普通用户也要能跑出报告。
+            try:
+                fds = list(fd_dir.iterdir())
             except OSError:
                 continue
-            m = re.match(r"socket:\[(\d+)\]", target)
-            if m and m.group(1) in inodes:
-                label = f"{entry.name} {exe}"
-                if cmdline:
-                    label += f" | {cmdline[:120]}"
-                mapping.setdefault(m.group(1), []).append(label)
+            for fd in fds:
+                try:
+                    target = os.readlink(fd)
+                except OSError:
+                    continue
+                m = re.match(r"socket:\[(\d+)\]", target)
+                if m and m.group(1) in inodes:
+                    label = f"{entry.name} {exe}"
+                    if cmdline:
+                        label += f" | {cmdline[:120]}"
+                    mapping.setdefault(m.group(1), []).append(label)
+        except OSError:
+            # 进程可能在遍历途中退出了，或者权限不够——跳过，不影响别的进程。
+            continue
     return mapping
 
 
@@ -1638,7 +1660,43 @@ def render_markdown(rep: Report) -> str:
 # --------------------------------------------------------------------------
 
 
+def _fix_stdio_encoding() -> None:
+    """让中文输出在任何环境下都不至于把脚本带崩。
+
+    Windows 上 Python 默认拿「系统 ANSI 代码页」输出：简体中文机器是 cp936，
+    而 CI / 英文系统是 cp1252。代码页编不了中文时，一个 print() 就是
+    UnicodeEncodeError——argparse 打印 --help 时正好栽在这里（退出码 1）。
+
+    对策：当前编码能编中文就保持不动（老终端显示效果最好），
+    编不了的换成 UTF-8；最后再兜一层 errors="replace"，
+    免得文件名里出现生僻字时又被绊倒。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            # 输出被重定向成了非文本流，没法改编码——那就不改。
+            continue
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        try:
+            "中文".encode(encoding, "strict")
+        except (LookupError, UnicodeEncodeError):
+            target = "utf-8"
+        else:
+            target = None
+        try:
+            if target:
+                reconfigure(encoding=target, errors="replace")
+            else:
+                reconfigure(errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    # 必须在 argparse 之前：--help 打印的就是中文说明。
+    _fix_stdio_encoding()
     parser = argparse.ArgumentParser(
         description="服务器入侵痕迹体检（只读）",
         formatter_class=argparse.RawDescriptionHelpFormatter,

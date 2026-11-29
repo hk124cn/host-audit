@@ -21,9 +21,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -548,3 +551,84 @@ def test_markdown_report_is_readable_chinese(compromised_root: Path):
     assert "服务器入侵痕迹体检报告" in md
     assert "行动清单" in md
     assert "🔴" in md or "🟠" in md
+
+
+# --------------------------------------------------- 环境兼容（真实踩过的坑）
+
+
+class _FakeProc:
+    """假装自己是 /proc：有 1 号、2 号进程，但它们的 fd 目录没权限读。"""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __truediv__(self, other: str) -> "_FakeProc":
+        return _FakeProc(f"{self.name}/{other}")
+
+    def __fspath__(self) -> str:
+        return self.name
+
+    def is_dir(self) -> bool:
+        return True
+
+    def iterdir(self):
+        if self.name == "/proc":
+            return iter([_FakeProc("1"), _FakeProc("2")])
+        raise PermissionError(13, "Permission denied", self.name)
+
+    def read_bytes(self) -> bytes:
+        raise PermissionError(13, "Permission denied", self.name)
+
+
+def test_inode_to_process_survives_unreadable_proc_fd(monkeypatch):
+    """非 root 读别人的 /proc/<pid>/fd 会 PermissionError，不能把脚本带崩。
+
+    真实事故：GitHub Actions 的 Linux runner 上，脚本一跑就抛
+    「PermissionError: [Errno 13] Permission denied: '/proc/1/fd'」，
+    整份报告都出不来——而普通用户在自己的服务器上跑，同样会中招。
+    """
+    monkeypatch.setattr(ha, "Path", lambda p: _FakeProc(p))
+    mapping = ha._inode_to_process({"999999"})
+    assert isinstance(mapping, dict)
+    assert mapping == {}, "读不到 fd 时应当安静跳过，而不是崩掉"
+
+
+def _run_script_with_ascii_stdout(*args: str) -> subprocess.CompletedProcess:
+    """在「输出编码连中文都编不了」的环境下跑脚本。"""
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "ascii"
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        capture_output=True,
+        env=env,
+        timeout=180,
+    )
+
+
+def test_help_survives_non_utf8_console():
+    """输出编码编不了中文时，--help 也必须正常退出。
+
+    Windows 上 Python 默认用「系统 ANSI 代码页」输出：中文机器是 cp936，能编；
+    但 CI / 英文系统是 cp1252——编不了中文，一个 print() 就是 UnicodeEncodeError，
+    argparse 打印帮助信息时直接崩（退出码 1）。
+    """
+    proc = _run_script_with_ascii_stdout("--help")
+    assert proc.returncode == 0, (
+        f"--help 退出码 {proc.returncode}\n"
+        f"{proc.stderr.decode('utf-8', 'replace')}"
+    )
+    assert "服务器入侵痕迹体检" in proc.stdout.decode("utf-8", "replace")
+
+
+def test_json_report_survives_non_utf8_console(tmp_path: Path):
+    """同样的坑在输出报告正文时也会犯——JSON 里全是中文。"""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    proc = _run_script_with_ascii_stdout("--root", str(empty), "--json")
+    # 退出码约定：0 = 干净，1 = 有发现，2 = 脚本出错。
+    assert proc.returncode in (0, 1), (
+        f"脚本异常退出，退出码 {proc.returncode}\n"
+        f"{proc.stderr.decode('utf-8', 'replace')}"
+    )
+    data = json.loads(proc.stdout.decode("utf-8"))
+    assert data.get("sections"), "JSON 里应该有章节"

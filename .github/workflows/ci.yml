@@ -14,6 +14,7 @@ jobs:
   test:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       # 不 fail-fast：3.8 挂了就挂了，3.12 的结果照样要看得见
       fail-fast: false
@@ -46,6 +47,9 @@ jobs:
         run: python -m pytest tests -q
 
       - name: 冒烟测试——脚本必须能独立启动
+        # 固定用 bash：Windows 默认是 pwsh，原生命令的退出码语义和
+        # stderr 处理各不相同，bash 在三个系统上行为一致。
+        shell: bash
         run: python host_audit.py --help
 
       - name: 冒烟测试——JSON 输出必须能被解析

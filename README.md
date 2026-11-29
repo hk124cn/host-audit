@@ -95,7 +95,8 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-27 个用例，覆盖解析、发现、不误报、只读性、零依赖这几块。
+30 个用例，覆盖解析、发现、不误报、只读性、零依赖，以及跨平台兼容（非 root 也能跑、
+非 UTF-8 终端也能跑）这几块。
 自己跑一遍比看 README 上的承诺踏实。
 
 ## 依赖
@@ -212,8 +213,9 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-27 cases covering parsing, detection, false-positive control, the read-only
-guarantee and the zero-dependency claim. Running them is more convincing
+30 cases covering parsing, detection, false-positive control, the read-only
+guarantee, the zero-dependency claim, and cross-platform robustness (runs as a
+non-root user, survives non-UTF-8 consoles). Running them is more convincing
 than reading a promise.
 
 ### Dependencies
