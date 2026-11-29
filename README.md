@@ -103,6 +103,15 @@ python -m pytest tests -q
 
 **没有。** 只用 Python 标准库，Python 3.8+ 即可。
 
+## 运行环境
+
+| 情况 | 会怎样 |
+|---|---|
+| 不用 `sudo` 跑 | 能跑，报告会明确提示「部分检查被跳过」。非 root 读不到其他用户的 `~/.ssh/authorized_keys`，**最关键的那一项可能没查全** |
+| Windows / macOS 上跑 | 能跑，Linux 专属的检查（`/proc`、crontab、systemd）自动跳过，其余照常 |
+| 输出编码不是 UTF-8 的终端 | 能跑。脚本启动时会自动把输出切到能编中文的编码，不会因为系统代码页（英文 Windows 是 cp1252）编不了中文就崩掉 |
+| 输出重定向到文件 | 报告是 UTF-8 编码的。用别的工具读的时候记得也按 UTF-8 读 |
+
 ## 杀软误报
 
 这个脚本会检查 webshell 和危险函数，源码里含有这些**模式**。
@@ -221,6 +230,15 @@ than reading a promise.
 ### Dependencies
 
 None. Python 3.8+, standard library only.
+
+### Where it runs
+
+| Situation | What happens |
+|---|---|
+| Run without `sudo` | It works. The report says plainly that some checks were skipped — a non-root user cannot read other users' `~/.ssh/authorized_keys`, so **the most important check may be incomplete** |
+| Run on Windows / macOS | It works. Linux-only checks (`/proc`, crontab, systemd) are skipped automatically; the rest still run |
+| Terminal whose encoding is not UTF-8 | It works. The script switches its output to an encoding that can represent Chinese, instead of crashing on a system code page (English Windows is cp1252) |
+| Output redirected to a file | The report is UTF-8. Read it as UTF-8 |
 
 ### Antivirus false positives
 
