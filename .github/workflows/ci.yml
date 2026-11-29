@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # 不 fail-fast：3.8 挂了就挂了，3.12 的结果照样要看得见
+      fail-fast: false
+      matrix:
+        include:
+          # 3.8 / 3.9 是很多老服务器（Ubuntu 20.04 / 18.04）上的实际版本。
+          # ubuntu-24.04 没有 3.8/3.9 的构建，所以这几个明确钉在 22.04。
+          - { python-version: '3.8',  os: ubuntu-22.04 }
+          - { python-version: '3.9',  os: ubuntu-22.04 }
+          - { python-version: '3.10', os: ubuntu-22.04 }
+          - { python-version: '3.11', os: ubuntu-22.04 }
+          - { python-version: '3.12', os: ubuntu-22.04 }
+          # 最新版本再跑两个别的系统：脚本主要给 Linux 用，
+          # 但在 Windows / macOS 上也不该崩（它会优雅跳过 Linux 专属的检查）
+          - { python-version: '3.12', os: windows-latest }
+          - { python-version: '3.12', os: macos-latest }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 准备 Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 安装 pytest
+        run: python -m pip install --upgrade pip pytest
+
+      - name: 跑测试
+        run: python -m pytest tests -q
+
+      - name: 冒烟测试——脚本必须能独立启动
+        run: python host_audit.py --help
+
+      - name: 冒烟测试——JSON 输出必须能被解析
+        shell: bash
+        run: |
+          mkdir -p emptyfs
+          # 退出码约定：0 = 干净，1 = 有发现，2 = 脚本出错。
+          # 这里只关心「别是 2」，所以不能写成 `&&`——找到东西时退出码是 1。
+          python host_audit.py --root "$PWD/emptyfs" --json > report.json; rc=$?
+          if [ "$rc" -gt 1 ]; then
+            echo "脚本异常退出，退出码 $rc"
+            exit "$rc"
+          fi
+          python -c "import json; d=json.load(open('report.json')); print('JSON OK, sections =', len(d.get('sections', [])))"

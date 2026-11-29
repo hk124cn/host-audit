@@ -1,5 +1,7 @@
 # host_audit.py · 服务器入侵痕迹体检
 
+[![CI](https://github.com/hk124cn/host-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/hk124cn/host-audit/actions/workflows/ci.yml)
+
 > 回答一个问题：**「我这台服务器被入侵过，现在还留着什么？我下一步该干什么？」**
 >
 > 单文件 · 零依赖 · **只读** · 中文报告
