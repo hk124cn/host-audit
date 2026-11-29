@@ -1,0 +1,5 @@
+# 统一用 LF 行尾。
+#
+# 这个脚本主要在 Linux 服务器上跑，CRLF 在那边会让部分 shell 片段失效。
+# 用 eol=lf 明确锁住：不管谁在什么系统上 clone，拿到的工作区都是 LF。
+* text=auto eol=lf

@@ -1,0 +1,8 @@
+# 示例报告之外的一切产物都不该进仓库
+*.pyc
+__pycache__/
+.pytest_cache/
+*.json
+*.log
+/report*.txt
+.DS_Store
