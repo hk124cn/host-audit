@@ -58,9 +58,14 @@ jobs:
           mkdir -p emptyfs
           # 退出码约定：0 = 干净，1 = 有发现，2 = 脚本出错。
           # 这里只关心「别是 2」，所以不能写成 `&&`——找到东西时退出码是 1。
-          python host_audit.py --root "$PWD/emptyfs" --json > report.json; rc=$?
+          #
+          # --root 用相对路径：Windows 上 bash 的 $PWD 是 /d/a/... 这种
+          # POSIX 路径，Windows 版 Python 认不出来，会拼出一个不存在的目录。
+          # 报告是 UTF-8 编码的，读的时候也必须显式指定 utf-8——
+          # Windows CI 的系统编码是 cp1252，不指定就会 UnicodeDecodeError。
+          python host_audit.py --root "emptyfs" --json > report.json; rc=$?
           if [ "$rc" -gt 1 ]; then
             echo "脚本异常退出，退出码 $rc"
             exit "$rc"
           fi
-          python -c "import json; d=json.load(open('report.json')); print('JSON OK, sections =', len(d.get('sections', [])))"
+          python -c "import json; d=json.load(open('report.json', encoding='utf-8')); print('JSON OK, sections =', len(d.get('sections', [])))"
