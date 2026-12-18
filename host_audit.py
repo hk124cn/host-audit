@@ -74,7 +74,7 @@ from pathlib import Path
 # 常量
 # --------------------------------------------------------------------------
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 
 # 常见 Web 根目录候选。命中哪个算哪个，探测不出就让用户用 --web-root 指定。
 WEB_ROOT_CANDIDATES = [
@@ -1571,6 +1571,194 @@ def section_recent(rep: Report, days: int) -> None:
 
 
 # --------------------------------------------------------------------------
+# 章节 10：命令历史
+# --------------------------------------------------------------------------
+
+# 各用户可能留下命令历史的地方。
+HISTORY_FILES = (
+    ".bash_history",
+    ".zsh_history",
+    ".sh_history",
+    ".ash_history",
+    ".python_history",
+    ".mysql_history",
+)
+
+# 命令历史里值得留意的命令。
+#
+# 分三类：
+#   * "wipe"   —— 清理痕迹的动作。正常运维很少做，做了反而说明有人不想留痕。
+#   * "strong" —— 几乎只出现在入侵者的机器上（下载即执行、反连、SUID…）。
+#   * "weak"   —— 运维也可能正常做（建账号、往别的机器传文件…），只当线索。
+#
+# 措辞一律「需人工核实」：命令历史是**可以被清理的证据**，
+# 查不到不代表没发生过——清掉它本身反而是更强的信号。
+#
+# 模式用 _re() 碎片拼接，避免源码里出现连续的敏感命令串（见 _re 的说明）。
+HISTORY_SIGNALS: list[tuple[re.Pattern[str], str, str]] = [
+    # ---------------------------------------------------------- 清理痕迹
+    (_re([r"\bhistory\s+-c\b"], re.I), "清空命令历史", "wipe"),
+    (_re([r"\bunset\b\s+HISTFILE"], re.I), "取消 HISTFILE：关掉历史记录", "wipe"),
+    (_re([r"HIST(?:FILE|SIZE|FILESIZE)\s*=\s*/dev/null"], re.I),
+     "把历史指向 /dev/null", "wipe"),
+    (_re([r"HIST(?:SIZE|FILESIZE)\s*=\s*0\b"], re.I), "把历史条数清零", "wipe"),
+    (_re([r"\btruncate\b[^\n]*-s\s*0"], re.I), "把文件清空", "wipe"),
+    (_re([r"\bshred\b"], re.I), "安全删除文件", "wipe"),
+    (_re([r"\brm\b[^\n]*/var/log"], re.I), "删日志目录", "wipe"),
+    (_re([r"\bjournalctl\b[^\n]*--vacuum"], re.I), "清理 systemd 日志", "wipe"),
+    (_re([r"\brm\b[^\n]*\.(?:bash|zsh|sh)_history\b"], re.I), "删掉命令历史文件", "wipe"),
+    # ---------------------------------------------------------- 强信号
+    (_re([r"\bcurl\b[^\n|]*\|\s*(?:ba)?sh\b"], re.I), "下载内容直接交给 shell 执行", "strong"),
+    (_re([r"\bwget\b[^\n|]*\|\s*(?:ba)?sh\b"], re.I), "下载内容直接交给 shell 执行", "strong"),
+    (_re([r"\bcurl\b[^\n]*-o\s*/(?:tmp|dev/shm|var/tmp)/"], re.I),
+     "往临时目录落文件", "strong"),
+    (_re([r"\bnc\b\s+-[a-z]*e\b"], re.I), "nc -e：反弹 shell 的经典写法", "strong"),
+    (_re([r"/dev/tcp/"], re.I), "bash 的 /dev/tcp 网络连接：反向连接特征", "strong"),
+    (_re([r"\bsocat\b[^\n]*exec"], re.I), "socat 把连接转给程序：另一种反弹 shell", "strong"),
+    (_re([r"\bmkfifo\b"], re.I), "mkfifo（常与反弹 shell 搭配）", "strong"),
+    (_re([r"\bbase64\b[^\n]*(?:-d|--decode)"], re.I), "base64 解码（隐藏载荷）", "strong"),
+    (_re([r"\bxxd\b[^\n]*-r\b"], re.I), "xxd 还原二进制（隐藏载荷）", "strong"),
+    (_re([r"\buudecode\b"], re.I), "uudecode 解码（隐藏载荷）", "strong"),
+    (_re([r"\bchmod\b[^\n]*\+s\b"], re.I), "给文件加 SUID 位（提权后门）", "strong"),
+    (_re([r"\bchmod\b\s+4\d{3}\b"], re.I), "把权限设成 4xxx（SUID）", "strong"),
+    (_re([r"\bsetcap\b"], re.I), "setcap（给文件加 capabilities）", "strong"),
+    (_re([r">\s*[^\n]*authorized_keys"], re.I), "往 authorized_keys 里写东西", "strong"),
+    (_re([r"\bssh-copy-id\b"], re.I), "ssh-copy-id（往机器上塞公钥）", "strong"),
+    (_re([r"\bld\.so\.preload\b"], re.I), "改 ld.so.preload（rootkit 手法）", "strong"),
+    (_re([r"\b(xmrig|minerd)\b"], re.I), "挖矿程序", "strong"),
+    # ---------------------------------------------------------- 需核实
+    (_re([r"\buseradd\b|\badduser\b"], re.I), "新增账号", "weak"),
+    (_re([r"\bchpasswd\b"], re.I), "批量改密码", "weak"),
+    (_re([r"\busermod\b[^\n]*(?:-aG|-a\s)"], re.I), "改用户所属组（可能是提权）", "weak"),
+    (_re([r"\bvisudo\b|>>\s*/etc/sudoers"], re.I), "改 sudoers（提权配置）", "weak"),
+    (_re([r"\bssh\s+(?:-[^\s]+\s+)*\S*@\d{1,3}(?:\.\d{1,3}){3}\b"], re.I),
+     "SSH 到某个 IP：横向移动迹象（用主机名的日常运维不算）", "weak"),
+    (_re([r"\b(?:scp|rsync)\b[^\n]*@\d{1,3}(?:\.\d{1,3}){3}:"], re.I),
+     "往某个 IP 传文件（横向移动）", "weak"),
+    (_re([r"\bpython[0-9.]*\s+-c\b"], re.I), "内联 python 执行", "weak"),
+    (_re([r"\bperl\b[^\n]*-e\b"], re.I), "内联 perl 执行", "weak"),
+    (_re([r"\bphp\b[^\n]*-r\b"], re.I), "内联 php 执行", "weak"),
+    (_re([r"\bnc\b\s+-[a-z]*l"], re.I), "nc 监听端口", "weak"),
+]
+
+
+def section_history(rep: Report) -> None:
+    """第十节：命令历史。
+
+    前面几节回答「现在还留着什么」，这一节回答「**攻击者进来之后干了什么**」——
+    命令历史是他自己留下的记录，是少数能还原攻击过程的痕迹。
+
+    但它天生不可靠：能被人为清掉，非交互执行的命令也不写进去。
+    所以这一节的措辞一律是「线索」，不是结论。
+    """
+    items: list[Item] = []
+    buckets: dict[str, list[str]] = {"wipe": [], "strong": [], "weak": []}
+    checked = 0
+
+    for user in _passwd_users():
+        home = user["home"]
+        if not home.startswith("/"):
+            continue
+        for name in HISTORY_FILES:
+            path = Path(_p(str(Path(home) / name)))
+            if not path.is_file():
+                continue
+            checked += 1
+            text = _read_text(path)
+            if not text:
+                continue
+            for lineno, raw in enumerate(text.splitlines(), 1):
+                line = raw.strip()
+                if not line:
+                    continue
+                hit_categories: set[str] = set()
+                labels: list[str] = []
+                for pattern, label, category in HISTORY_SIGNALS:
+                    if category in hit_categories:
+                        continue
+                    if pattern.search(line):
+                        hit_categories.add(category)
+                        labels.append(label)
+                if not labels:
+                    continue
+                entry = (
+                    f"{user['name']}/{name} 第 {lineno} 行：{line[:160]}"
+                    f"　（{'、'.join(labels)}）"
+                )
+                for category in hit_categories:
+                    buckets[category].append(entry)
+
+    rep.fact("检查的命令历史文件数", str(checked))
+    rep.fact(
+        "命令历史里命中的可疑命令数",
+        str(len(buckets["wipe"]) + len(buckets["strong"]) + len(buckets["weak"])),
+    )
+
+    if buckets["wipe"]:
+        items.append(
+            Item(
+                level="高",
+                title="命令历史里有清理痕迹的迹象",
+                detail="这些命令的作用是**销毁自己的操作记录**。正常运维很少做这些事；"
+                       "如果确实有人清理过历史，那本身就是一个很强的信号——"
+                       "**说明有人不想让你看到他干了什么**。",
+                advice="先别删历史文件，原样留一份做证据（`cp ~/.bash_history ~/bash_history.bak`）。"
+                       "然后查清楚这些命令是用哪个账号跑的——是不是 root。",
+                evidence=buckets["wipe"][:40],
+            )
+        )
+
+    if buckets["strong"]:
+        items.append(
+            Item(
+                level="高",
+                title=f"命令历史里有 {len(buckets['strong'])} 条明显可疑的命令",
+                detail="下面这些命令几乎只出现在入侵者的机器上：下载内容直接执行、反连、"
+                       "给文件加 SUID、往 authorized_keys 里塞东西。**每一条都需要人工核实**——"
+                       "确认是不是你自己或同事跑过。",
+                advice="逐条确认是不是你们自己的操作。是 → 记下来就跳过；不是 → "
+                       "顺着命令里的 URL、IP、文件路径继续找落地文件，"
+                       "并**假定这台机器已经失陷**。",
+                evidence=buckets["strong"][:40],
+            )
+        )
+
+    if buckets["weak"]:
+        items.append(
+            Item(
+                level="中",
+                title=f"命令历史里有 {len(buckets['weak'])} 条需要人工核实的命令",
+                detail="这些命令**运维也可能正常执行**（建账号、往别的机器传文件），"
+                       "单看一条说明不了任何问题。但成串出现、或者出现在你没预期的账号下，"
+                       "就值得追一下。",
+                advice="对着每一行问自己：这台机器上这个账号，有权限做这件事吗？"
+                       "没有的话——这就是提权或横向移动的线索。",
+                evidence=buckets["weak"][:30],
+            )
+        )
+
+    # 这一条永远要有：用户最容易被「这一节是空的」误导。
+    items.append(
+        Item(
+            level="信息",
+            title="命令历史是可能被清理掉的证据，别把「没查到」当成「没发生」",
+            detail="命令历史有三个硬伤：① 攻击者一条 `history -c` 就能抹掉；"
+                   "② 非交互执行的命令（脚本、反弹 shell）根本不写进历史；"
+                   "③ 用户注销时历史才落盘，机器异常重启就丢了。",
+            advice="这一节查不到东西，**不能作为「没被入侵」的依据**。"
+                   "判断还是要回到登录日志里的公钥指纹——日志记得住被删掉的东西。",
+        )
+    )
+
+    rep.section(
+        "十、命令历史（攻击者都干了什么）",
+        "前面几节告诉你「现在还留着什么」。这一节看的是**攻击者拿到 shell 之后干了什么**——"
+        "命令历史是他自己留下的记录。",
+        items,
+    )
+
+
+# --------------------------------------------------------------------------
 # 渲染
 # --------------------------------------------------------------------------
 
@@ -1734,6 +1922,7 @@ def main(argv: list[str] | None = None) -> int:
         section_web(rep, args.web_root)
         section_cloud(rep)
         section_recent(rep, args.days)
+        section_history(rep)
     except Exception as exc:  # noqa: BLE001
         print(f"脚本执行出错：{type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
